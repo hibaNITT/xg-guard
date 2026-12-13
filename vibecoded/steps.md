@@ -1,9 +1,10 @@
 # XG-Guard learning log
 
-We are building an offline tutorial in `vibecoded/` using the existing
-datasets in `XG-Guard/datasets_local/`. The official online agent-running
-evaluation is outside the current steps and this tutorial does not call an
-LLM API.
+We are building a standalone tutorial in `vibecoded/`. The source datasets
+have been copied into `vibecoded/datasets_local/` and
+`vibecoded/datasets_online/`. The current tutorial uses the local datasets;
+online agent-running evaluation is outside the current steps and this
+tutorial does not call an LLM API.
 
 We work on one file at a time. Each step explains what the code does and why
 it is needed. Before starting another step, I will explain why it comes next

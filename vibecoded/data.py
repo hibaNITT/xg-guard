@@ -15,8 +15,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-# The datasets are stored in a subdirectory of the repository, not in the package.
-DATASET_DIR = Path(__file__).resolve().parents[1] / "XG-Guard" / "datasets_local"
+# Resolve datasets from this project so it can run without the parent repository.
+DATASET_DIR = Path(__file__).resolve().parent / "datasets_local"
 
 
 # The dataset files are named after the experiment and split, e.g. "MA_CSQA_local_train_dataset.json".
