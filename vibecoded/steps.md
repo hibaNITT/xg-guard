@@ -99,7 +99,7 @@ of shape `(384,)`.
 
 ## Step 4 — Train without attacker labels
 
-**Status:** In progress — substep 4.1 complete; paused before the loss  
+**Status:** In progress — substeps 4.1 and 4.2 complete  
 **File:** `train.py`
 
 ### How the datasets are used
@@ -124,5 +124,18 @@ vectors, and `edge_index`.
 We tested two MA-CSQA training records with the real encoder. Each graph had
 eight sentence vectors of shape `(8, 384)`, eight token sequences, and an
 edge-index tensor with shape `[2, edges]`. The resulting `TrainingGraph`
-intentionally has no `attacker_indices` field. We have not added the loss or
-optimization loop yet.
+intentionally has no `attacker_indices` field. This keeps data preparation
+separate from the learning objective.
+
+### Substep 4.2 — Define the self-supervised loss (complete)
+
+`contrastive_batch_loss` compares each graph's node features with its own
+sentence/token contexts and with contexts rotated from another graph in the
+batch. Matching contexts receive target `0`; mismatched contexts receive
+target `1`. These are generated context-pair labels, not attacker labels.
+`alpha` controls the weight of the mismatched-context loss.
+
+The loss passed a real two-graph forward/backward check: it was finite and
+both GCN paths received gradients. A one-graph batch is rejected because it
+cannot supply a different graph's context. The optimizer/epoch loop has not
+been added yet.

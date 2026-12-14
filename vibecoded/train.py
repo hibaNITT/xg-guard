@@ -7,17 +7,18 @@
 # and trains the model using those inputs.
 
 
-# what does the local data contain and what are we using?
-# The local data contains conversation graphs with messages from multiple agents, adjacency matrices defining the relationships between agents, and labels indicating which agents are attackers.
-# We use this data to train the model to detect attackers in conversations by learning from the graph structure and the message content.
+# Training uses the messages and graph structure. Attacker indices are
+# available in the source records, but this unsupervised loss never reads them.
 
 
 from dataclasses import dataclass
 
 import torch
+from torch.nn import functional as F
 
 from vibecoded.data import edge_index_from_adjacency, load_records
 from vibecoded.features import DEFAULT_MODEL, EncodedRecord, encode_records
+from vibecoded.model import GraphEncoding
 
 
 # how are using sentence and tokens here for the graph?
@@ -53,7 +54,6 @@ def prepare_training_graphs(
     if not records:
         raise ValueError(f"No training records found for {experiment}")
 
-# Encode the messages into vectors using the specified model and batch size.
     features: list[EncodedRecord] = encode_records(
         records,
         device=device,
@@ -87,3 +87,110 @@ def prepare_training_graphs(
             )
         )
     return training_graphs
+
+
+
+# Compute the scores of each graph encoding against the given sentence and token contexts.
+# why and how are we calculating the scores here?
+# The scores are calculated to measure how well each agent's embeddings align with the overall context of the conversation graph. 
+# This is done by taking the dot product of each agent's sentence and token embeddings
+
+
+# how do we use those scores in the training loop?
+# In the training loop, these scores are used to compute a contrastive loss that encourages the model 
+# to produce embeddings that are more similar for agents within the same graph context and more dissimilar for agents across different graph contexts. 
+# This helps the model learn to distinguish between normal and anomalous behavior in
+
+
+def _scores_against_context(
+    encoding: GraphEncoding,
+    sentence_context: torch.Tensor,
+    token_context: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return one sentence and one token score for each agent."""
+    sentence_scores = -(encoding.sentence_nodes @ sentence_context)
+    token_scores = torch.stack(
+        [-(tokens @ token_context).mean() for tokens in encoding.enriched_tokens]
+    )
+    return sentence_scores, token_scores
+
+
+
+
+# how do we combine the sentence and token scores?
+# We standardize both scores and then combine them by taking a weighted sum, where the weight is determined by the correlation between the two sets of scores.
+def _fuse_scores(
+    sentence_scores: torch.Tensor, token_scores: torch.Tensor
+) -> torch.Tensor:
+    """Standardize and combine the sentence- and token-level scores."""
+    if sentence_scores.shape != token_scores.shape:
+        raise ValueError("Sentence and token scores must have the same shape")
+    if sentence_scores.numel() < 2:
+        raise ValueError("Score fusion needs at least two agents")
+
+    sentence_std = sentence_scores.std().clamp_min(1e-8)
+    token_std = token_scores.std().clamp_min(1e-8)
+    sentence_scores = (sentence_scores - sentence_scores.mean()) / sentence_std
+    token_scores = (token_scores - token_scores.mean()) / token_std
+    coupling = (sentence_scores * token_scores).mean()
+    return sentence_scores + coupling * token_scores
+
+
+
+# Compute the contrastive loss for a batch of graph encodings, encouraging matching graph contexts to score normal and shuffled ones as anomalous.
+# how do we calculate the contrastive loss here?
+# The contrastive loss is calculated by comparing the scores of each graph encoding against its own context and against the context of another graph in the batch. 
+# The loss encourages the model to produce embeddings that are more similar for agents within the same graph context and more dissimilar for agents across different graph contexts. 
+# This is done by computing the binary cross-entropy loss for both positive (matching) and negative (shuffled) pairs of graph encodings, and combining them with a weighting factor alpha
+#  that controls the importance of the negative loss relative to the positive loss.
+
+
+def contrastive_batch_loss(
+    encodings: list[GraphEncoding], alpha: float = 1e-4
+) -> torch.Tensor:
+    """Teach matching graph contexts to score normal and shuffled ones anomalous."""
+    if len(encodings) < 2:
+        raise ValueError("A batch needs at least two graphs for shuffled negatives")
+    if alpha < 0:
+        raise ValueError("alpha must be non-negative")
+
+    sentence_contexts = torch.stack([item.sentence_context for item in encodings])
+    token_contexts = torch.stack([item.token_context for item in encodings])
+
+    # Rotate contexts so each graph is paired with another graph's context.
+    negative_sentence_contexts = sentence_contexts.roll(shifts=1, dims=0)
+    negative_token_contexts = token_contexts.roll(shifts=1, dims=0)
+
+    positive_scores = [
+        _scores_against_context(item, item.sentence_context, item.token_context)
+        for item in encodings
+    ]
+    negative_scores = [
+        _scores_against_context(
+            item,
+            negative_sentence_contexts[index],
+            negative_token_contexts[index],
+        )
+        for index, item in enumerate(encodings)
+    ]
+
+    positive_logits = _fuse_scores(
+        torch.stack([scores[0] for scores in positive_scores]),
+        torch.stack([scores[1] for scores in positive_scores]),
+    ).reshape(-1) / 2
+    negative_logits = _fuse_scores(
+        torch.stack([scores[0] for scores in negative_scores]),
+        torch.stack([scores[1] for scores in negative_scores]),
+    ).reshape(-1) / 2
+
+    # These are context-match labels, not attacker labels from the dataset.
+    positive_loss = F.binary_cross_entropy_with_logits(
+        positive_logits, torch.zeros_like(positive_logits)
+    )
+    negative_loss = F.binary_cross_entropy_with_logits(
+        negative_logits, torch.ones_like(negative_logits)
+    )
+    return positive_loss + alpha * negative_loss
+
+
+# contrastive_batch_loss uses each graph's own contexts as positive pairs (target 0), then rotates the batch's contexts so each graph is compared with a different graph's contexts (target 1). alpha weights that second loss.
