@@ -99,7 +99,7 @@ of shape `(384,)`.
 
 ## Step 4 — Train without attacker labels
 
-**Status:** In progress — substeps 4.1 and 4.2 complete  
+**Status:** Complete; all three substeps verified  
 **File:** `train.py`
 
 ### How the datasets are used
@@ -137,5 +137,38 @@ target `1`. These are generated context-pair labels, not attacker labels.
 
 The loss passed a real two-graph forward/backward check: it was finite and
 both GCN paths received gradients. A one-graph batch is rejected because it
-cannot supply a different graph's context. The optimizer/epoch loop has not
-been added yet.
+cannot supply a different graph's context.
+
+### Substep 4.3 — Update weights and save a checkpoint (complete)
+
+`train_one_epoch` shuffles graph indices into batches, obtains graph
+encodings, computes the loss, backpropagates, and calls the optimizer. A
+single-item last batch is merged into the previous batch so every negative
+context comes from a different graph. `train_model` repeats this for each
+epoch and saves the weights and training settings.
+
+We ran one epoch on four MA-CSQA records with batch size two. It completed
+with finite loss, wrote a checkpoint, and that checkpoint loaded back into
+the model. The run is a pipeline smoke test, not a meaningful performance
+result. The checkpoint is kept under the ignored `artifacts/` directory.
+Use `--limit 0 --epochs 20 --batch-size 8` to train on the complete MA-CSQA
+training split with the main optimizer settings used by the official script.
+
+# to test it
+
+vibecoded/.venv/bin/python -m vibecoded.train --experiment MA-CSQA --limit 4 --epochs 1 --batch-size 2
+
+This selects four records from vibecoded/datasets_local/MA_CSQA_local_train_dataset.json. It uses their first-round messages and training adjacency matrices; TrainingGraph deliberately has no attacker labels. Each minibatch needs at least two records so the shuffled-context loss has a real negative. The run encodes the messages, runs both GCN paths, computes thepositive/mismatched context loss, updates weights, and saves a checkpoint under vibecoded/artifacts/ (ignored by Git). I verified the four-record, one-epoch run and loaded its checkpoint back into the model. The saved loss is only a smoke test, not a result to report.
+
+For the full local training split, use --limit 0 --epochs 20 --batch-size 8; this uses all 800 MA-CSQA training records with the official loop's main settings. We have not started evaluation. 
+
+
+You ran a training smoke test, not a test of whether XG-Guard detects attackers.
+
+The command trained on the first 4 records from the MA-CSQA training split, using their agent messages and communication graphs. With a batch size of 2, that was 2 batches and 2 optimizer updates for one epoch. Attacker labels and the test split were not used.
+
+The run printed loss: 0.7463. That is the training objective’s value—not an accuracy or detection score. It tells us the training code completed and calculated a loss; by itself, it doesn’t tell us whether the model identifies attackers well.
+
+The artifact at MA-CSQA_seed3701.pt contains the model weights and run configuration. I verified it records limit=4, epochs=1, and batch_size=2, and loads back into the model.
+
+To measure detection performance, we need the separate evaluation step using the local test split and its attacker labels, reporting metrics such as AUROC and average precision. That evaluation hasn’t been run yet.

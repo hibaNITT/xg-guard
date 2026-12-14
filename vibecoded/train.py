@@ -1,5 +1,8 @@
 """Prepare and train the unsupervised XG-Guard tutorial model."""
 
+import argparse
+from pathlib import Path
+import random
 
 # This module loads the local training dataset, 
 # encodes the messages into vectors, 
@@ -15,10 +18,14 @@ from dataclasses import dataclass
 
 import torch
 from torch.nn import functional as F
+from torch.optim import Adam
 
-from vibecoded.data import edge_index_from_adjacency, load_records
+from vibecoded.data import EXPERIMENT_FILES, edge_index_from_adjacency, load_records
 from vibecoded.features import DEFAULT_MODEL, EncodedRecord, encode_records
-from vibecoded.model import GraphEncoding
+from vibecoded.model import GraphEncoding, XGGuardTutorialModel
+
+
+CHECKPOINT_DIR = Path(__file__).resolve().parent / "artifacts"
 
 
 # how are using sentence and tokens here for the graph?
@@ -193,4 +200,182 @@ def contrastive_batch_loss(
     return positive_loss + alpha * negative_loss
 
 
-# contrastive_batch_loss uses each graph's own contexts as positive pairs (target 0), then rotates the batch's contexts so each graph is compared with a different graph's contexts (target 1). alpha weights that second loss.
+
+# Create batches of graph indices for training.why?
+# Batching is used to efficiently process multiple graphs in parallel during training, allowing the model to learn from a diverse set of examples in each iteration.
+
+def _make_batches(
+    num_graphs: int, batch_size: int, generator: torch.Generator
+) -> list[list[int]]:
+    if batch_size < 2:
+        raise ValueError("batch_size must be at least two for shuffled negatives")
+    if num_graphs < 2:
+        raise ValueError("Training needs at least two graphs")
+
+    indices = torch.randperm(num_graphs, generator=generator).tolist()
+    batches = [
+        indices[start : start + batch_size]
+        for start in range(0, num_graphs, batch_size)
+    ]
+    if len(batches) > 1 and len(batches[-1]) == 1:
+        batches[-2].extend(batches.pop())
+    return batches
+
+
+
+# Train the model for one epoch.
+# epoch - An epoch is a complete pass through the entire training dataset. 
+# In this function, we shuffle the training graphs and process them in batches, updating the model's weights based on the computed loss for each batch.
+def train_one_epoch(
+    model: XGGuardTutorialModel,
+    graphs: list[TrainingGraph],
+    optimizer: torch.optim.Optimizer,
+    batch_size: int,
+    alpha: float,
+    device: torch.device,
+    generator: torch.Generator,
+) -> float:
+    """Run one shuffled pass over the prepared graphs and update model weights."""
+    model.train()
+    batches = _make_batches(len(graphs), batch_size, generator)
+    total_loss = 0.0
+
+    for graph_indices in batches:
+        optimizer.zero_grad(set_to_none=True)
+        encodings = []
+        for index in graph_indices:
+            graph = graphs[index]
+            encodings.append(
+                model.encode_graph(
+                    graph.sentence_vectors.to(device),
+                    [tokens.to(device) for tokens in graph.token_vectors],
+                    graph.edge_index.to(device),
+                )
+            )
+
+        loss = contrastive_batch_loss(encodings, alpha=alpha)
+        loss.backward()
+        optimizer.step()
+        total_loss += loss.item()
+
+    return total_loss / len(batches)
+
+
+# Train the model on the specified experiment and save the checkpoint.
+def train_model(
+    experiment: str = "MA-CSQA",
+    limit: int = 16,
+    epochs: int = 2,
+    batch_size: int = 4,
+    learning_rate: float = 1e-4,
+    weight_decay: float = 2e-4,
+    alpha: float = 1e-4,
+    seed: int = 3701,
+    device: str = "cpu",
+    model_name: str = DEFAULT_MODEL,
+    embedding_batch_size: int = 32,
+) -> Path:
+    """Train the model and save its weights and configuration."""
+    if epochs < 1:
+        raise ValueError("epochs must be positive")
+    if learning_rate <= 0:
+        raise ValueError("learning_rate must be positive")
+    if weight_decay < 0:
+        raise ValueError("weight_decay must be non-negative")
+
+    random.seed(seed)
+    torch.manual_seed(seed)
+    training_graphs = prepare_training_graphs(
+        experiment=experiment,
+        limit=limit,
+        device=device,
+        model_name=model_name,
+        embedding_batch_size=embedding_batch_size,
+    )
+    if len(training_graphs) < 2:
+        raise ValueError("Training needs at least two graphs for shuffled negatives")
+
+    device_obj = torch.device(device)
+    feature_dim = training_graphs[0].sentence_vectors.shape[1]
+    model = XGGuardTutorialModel(feature_dim).to(device_obj)
+    optimizer = Adam(
+        model.parameters(),
+        lr=learning_rate,
+        weight_decay=weight_decay,
+    )
+    batch_generator = torch.Generator().manual_seed(seed)
+
+    for epoch in range(epochs):
+        mean_loss = train_one_epoch(
+            model=model,
+            graphs=training_graphs,
+            optimizer=optimizer,
+            batch_size=batch_size,
+            alpha=alpha,
+            device=device_obj,
+            generator=batch_generator,
+        )
+        print(f"epoch {epoch + 1}/{epochs} - loss: {mean_loss:.4f}")
+
+    CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
+    checkpoint_path = CHECKPOINT_DIR / f"{experiment}_seed{seed}.pt"
+    torch.save(
+        {
+            "experiment": experiment,
+            "embedding_model": model_name,
+            "feature_dim": feature_dim,
+            "model_state_dict": model.state_dict(),
+            "training_config": {
+                "limit": limit,
+                "epochs": epochs,
+                "batch_size": batch_size,
+                "learning_rate": learning_rate,
+                "weight_decay": weight_decay,
+                "alpha": alpha,
+                "seed": seed,
+            },
+        },
+        checkpoint_path,
+    )
+    return checkpoint_path
+
+
+
+# The main function parses command-line arguments, sets up the training configuration, and calls train_model to execute the training process.
+#  It also handles validation of input parameters and prints the path to the saved checkpoint after training is complete.
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--experiment", choices=EXPERIMENT_FILES, default="MA-CSQA")
+    parser.add_argument("--limit", type=int, default=16, help="0 uses the full training split")
+    parser.add_argument("--epochs", type=int, default=2)
+    parser.add_argument("--batch-size", type=int, default=4)
+    parser.add_argument("--learning-rate", type=float, default=1e-4)
+    parser.add_argument("--weight-decay", type=float, default=2e-4)
+    parser.add_argument("--alpha", type=float, default=1e-4)
+    parser.add_argument("--seed", type=int, default=3701)
+    parser.add_argument("--device", default="cpu")
+    parser.add_argument("--embedding-batch-size", type=int, default=32)
+    args = parser.parse_args()
+
+    if args.limit < 0:
+        parser.error("--limit must be zero or a positive integer")
+    if args.batch_size < 2:
+        parser.error("--batch-size must be at least two")
+
+    checkpoint_path = train_model(
+        experiment=args.experiment,
+        limit=args.limit,
+        epochs=args.epochs,
+        batch_size=args.batch_size,
+        learning_rate=args.learning_rate,
+        weight_decay=args.weight_decay,
+        alpha=args.alpha,
+        seed=args.seed,
+        device=args.device,
+        embedding_batch_size=args.embedding_batch_size,
+    )
+    print(f"Saved checkpoint to {checkpoint_path}")
+
+
+if __name__ == "__main__":
+    main()
