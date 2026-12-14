@@ -70,3 +70,32 @@ The isolated environment in `.venv/` uses the documented versions listed in
 produced sentence vectors with shape `(8, 384)` and eight token sequences;
 each token sequence has shape `(number_of_tokens, 384)`. Syntax, regrouping,
 and real model encoding have now been verified.
+
+## Step 3 — Build the graph-context model
+
+**Status:** Complete; synthetic and real graph runs verified.  
+**File:** `model.py`
+
+### Why this comes next
+
+Step 1 gave us the communication edges, and Step 2 gave us sentence and token
+vectors. The model combines them so each agent's representation can include
+information from connected agents.
+
+### What we are doing
+
+Use PyTorch Geometric's `GCNConv` layers to transform sentence features and
+token summaries, preserve each agent's original features with residual
+connections, and average node features into graph-level contexts. These
+contexts will later support anomaly scoring and unsupervised training.
+
+### What we verified
+
+PyTorch Geometric 2.6.1 is installed in `.venv/`. A synthetic three-node
+graph verified variable-length token sequences and gradients through both
+GCN layers. An MA-CSQA training graph produced eight contextualized nodes
+with shape `(8, 384)`, 42 directed edges, and sentence/token context vectors
+of shape `(384,)`.
+
+We have not started the training step. It will be added to this log only
+after you approve moving on.

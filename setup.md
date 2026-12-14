@@ -22,3 +22,6 @@ print(type(d), len(d))
 x = d[0] if isinstance(d, list) else next(iter(d.items()))
 print(json.dumps(x, indent=2)[:1500])
 EOF
+
+
+Step 3 is the graph-context model. It comes after embeddings because it needs both each agent’s vectors and the graph edges to mix information between communicating agents. I’ll check your current files and the PyG dependency before creating just model.py.
