@@ -97,5 +97,32 @@ GCN layers. An MA-CSQA training graph produced eight contextualized nodes
 with shape `(8, 384)`, 42 directed edges, and sentence/token context vectors
 of shape `(384,)`.
 
-We have not started the training step. It will be added to this log only
-after you approve moving on.
+## Step 4 — Train without attacker labels
+
+**Status:** In progress — substep 4.1 complete; paused before the loss  
+**File:** `train.py`
+
+### How the datasets are used
+
+For the selected experiment, training reads only its JSON file in
+`datasets_local/` whose name ends in `local_train_dataset.json`. For MA-CSQA
+that split contains 800 graph-dialogue records. Each record contributes its
+first-round agent messages and its training adjacency matrix. The text is
+embedded using Step 2, and the adjacency is converted to the edge format used
+by Step 3.
+
+The training module does not use attacker indices, local test records, or
+`datasets_online/`. Attacker labels are kept for evaluation later; the
+training signal will instead compare a graph with its own context and a
+context shuffled from another graph, as in the official training loop.
+
+### Substep 4.1 — Prepare training graphs (complete)
+
+Create one model input per conversation containing sentence vectors, token
+vectors, and `edge_index`.
+
+We tested two MA-CSQA training records with the real encoder. Each graph had
+eight sentence vectors of shape `(8, 384)`, eight token sequences, and an
+edge-index tensor with shape `[2, edges]`. The resulting `TrainingGraph`
+intentionally has no `attacker_indices` field. We have not added the loss or
+optimization loop yet.

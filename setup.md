@@ -25,3 +25,6 @@ EOF
 
 
 Step 3 is the graph-context model. It comes after embeddings because it needs both each agent’s vectors and the graph edges to mix information between communicating agents. I’ll check your current files and the PyG dependency before creating just model.py.
+
+
+Step 4 will train only from datasets_local: for each training record, we’ll use its first-round agent messages and training adjacency matrix. The attacker indices stay unused during training; the local test split and datasets_online are not touched here. I’ll compare the official loss loop with the current data, embedding, and model interfaces, then build the training module in small, reviewable chunks.
