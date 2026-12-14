@@ -171,4 +171,80 @@ The run printed loss: 0.7463. That is the training objective’s value—not an 
 
 The artifact at MA-CSQA_seed3701.pt contains the model weights and run configuration. I verified it records limit=4, epochs=1, and batch_size=2, and loads back into the model.
 
-To measure detection performance, we need the separate evaluation step using the local test split and its attacker labels, reporting metrics such as AUROC and average precision. That evaluation hasn’t been run yet.
+At this point in the notes, detection evaluation had not been run yet. Step 5
+below records the subsequent local test evaluation.
+
+## Step 5 — Evaluate attacker rankings
+
+**Status:** Complete; all four substeps verified  
+**File:** `evaluate.py`
+
+### Why evaluation is separate from training
+
+Training used only local training records and did not expose attacker labels
+to the loss. Evaluation now reads the corresponding local test split and
+turns each test record's `attacker_indices` into binary per-agent labels.
+Those labels are used only to compare predictions with known attackers.
+
+For each dialogue, we will reuse its message embeddings and test its graph
+under the four supplied layouts: `random`, `chain`, `tree`, and `star`.
+`datasets_online/` is not used here; that data supports the live-agent
+experiments, which can require API calls.
+
+### Substep 5.1 — Prepare labeled test graphs (complete)
+
+`prepare_test_graphs` reads the selected experiment's local test split,
+encodes each conversation once, converts attacker indices into one binary
+label per agent, and builds four edge lists for each conversation. We checked
+two MA-CSQA test records: each had eight 384-dimensional sentence vectors,
+three attacker labels, and valid edge lists for all four topologies.
+
+The existing checkpoint was trained on only four training records for one
+epoch. It can help us verify that evaluation code runs, but any metrics from
+it are only a pipeline smoke test, not meaningful model performance.
+
+### Substep 5.2 — Load the model and score agents (complete)
+
+`load_model` reads the saved weights and rejects a checkpoint for a different
+experiment. `score_test_graphs` runs every test conversation once per
+topology, using the same message embeddings and changing only the edge list.
+It returns one fused anomaly score per agent; higher values indicate less
+alignment with that graph's context. The metric calculation is a separate
+substep.
+
+The saved MA-CSQA smoke-test checkpoint produced finite scores for two test
+graphs in all four topologies, with the expected eight scores per graph. A
+checkpoint/experiment mismatch is rejected.
+
+### Substep 5.3 — Calculate ranking metrics (complete)
+
+`calculate_metrics` calculates AUROC and average precision for each test
+conversation, then averages those values separately for each topology. This
+is a macro-average over graphs, matching the official offline test's
+per-graph averaging. AUROC measures attacker/normal ranking (0.5 is chance;
+1.0 is perfect). Average precision summarizes precision as we move down the
+ranked list; it depends on how many attackers are in each graph.
+
+On two MA-CSQA test graphs and the four-record, one-epoch checkpoint, the
+smoke-test AUROC values were 0.7000 (random), 0.7667 (chain), 0.8667 (tree),
+and 0.8333 (star). These small-subset values only prove metrics can be
+computed; they must not be interpreted as model performance. The helper also
+rejects a graph with only one label class because its AUROC is undefined.
+
+### Substep 5.4 — Run and save evaluation (complete)
+
+Run the evaluator from the repository root:
+
+```bash
+vibecoded/.venv/bin/python -m vibecoded.evaluate \
+  --experiment MA-CSQA \
+  --limit 2 \
+  --embedding-batch-size 8
+```
+
+The command loads the matching checkpoint, evaluates each selected local test
+graph on all four topologies, prints the metrics, and saves JSON under
+`vibecoded/artifacts/`. Omitting `--limit 2` evaluates the full local test
+split. The two-graph run completed and its JSON was validated. These metrics
+are still only a smoke test because the checkpoint was trained on four
+training graphs for one epoch.
