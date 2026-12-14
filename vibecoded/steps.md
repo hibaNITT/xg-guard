@@ -41,7 +41,10 @@ records and 60 local test records.
 
 ## Step 2 — Embed message text
 
-**Status:** Code drafted; syntax and regrouping checks passed with a test double.  
+
+Using the isolated Python 3.12 environment and the real Sentence Transformers model, one MA-CSQA graph produced sentence vectors of shape (8, 384) and eight token sequences, each with 384 features per token. This confirms the feature module preserves the eight agent nodes and returns both text levels the next module needs.
+
+**Status:** Complete; real encoder verified on one graph.  
 **File:** `features.py`
 
 ### What this file does
@@ -62,7 +65,8 @@ word-level detail for XG-Guard's second scoring level.
 
 ### Current checkpoint
 
-`features.py` parses successfully, and its regrouping logic passed a small
-test using a fake encoder. The selected Python interpreter does not currently
-have PyTorch or Sentence Transformers installed, so real model encoding
-remains unverified.
+The isolated environment in `.venv/` uses the documented versions listed in
+[`requirements.txt`](./requirements.txt). A real MA-CSQA training record
+produced sentence vectors with shape `(8, 384)` and eight token sequences;
+each token sequence has shape `(number_of_tokens, 384)`. Syntax, regrouping,
+and real model encoding have now been verified.

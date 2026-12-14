@@ -4,6 +4,15 @@
 # - encode_records: Encodes all messages in the dataset and returns a list of EncodedRecord instances.
 
 
+
+# Step 2 walkthrough — features.py:
+
+# EncodedRecord groups two outputs for one graph: sentence vectors (one per agent) and token vectors (one sequence per agent). This keeps each graph's features together.
+# encode_records flattens the messages from all records so the encoder can batch them efficiently. For example, two graphs with 2 and 3 agents become 5 messages in one list.
+# Sentence Transformers is called twice: once for a fixed-size vector summarizing each whole message, and once with output_value="token_embeddings" to keep per-token vectors. This matches the two levels the model later scores.
+# start and stop slice the flattened results back into the original graphs. That is important: the GNN needs the right vector attached to the right agent and graph.
+# torch.as_tensor(..., dtype=torch.float32) turns the returned arrays into tensors usable by the model. The vectors are CPU tensors here; a training loop can move them to the selected device later.
+
 from dataclasses import dataclass
 
 
