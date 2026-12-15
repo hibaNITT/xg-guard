@@ -6,3 +6,5 @@ numpy==1.26.4
 scipy==1.15.3
 scikit-learn==1.6.1
 torch-geometric==2.6.1
+openai==1.58.1
+python-dotenv==1.1.0

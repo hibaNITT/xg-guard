@@ -151,8 +151,22 @@ We ran one epoch on four MA-CSQA records with batch size two. It completed
 with finite loss, wrote a checkpoint, and that checkpoint loaded back into
 the model. The run is a pipeline smoke test, not a meaningful performance
 result. The checkpoint is kept under the ignored `artifacts/` directory.
-Use `--limit 0 --epochs 20 --batch-size 8` to train on the complete MA-CSQA
-training split with the main optimizer settings used by the official script.
+To prepare the fuller MA-CSQA tutorial checkpoint, run this from the
+repository root. The different seed keeps the four-record smoke checkpoint:
+
+```bash
+vibecoded/.venv/bin/python -m vibecoded.train \
+  --experiment MA-CSQA \
+  --limit 0 \
+  --epochs 20 \
+  --batch-size 8 \
+  --seed 3702
+```
+
+This uses all 800 local MA-CSQA training records and the main optimizer
+settings from the official script. It is still the tutorial model, not an
+official checkpoint or paper reproduction. The full training run has not
+been started.
 
 # to test it
 
@@ -248,3 +262,171 @@ graph on all four topologies, prints the metrics, and saves JSON under
 split. The two-graph run completed and its JSON was validated. These metrics
 are still only a smoke test because the checkpoint was trained on four
 training graphs for one epoch.
+
+
+datasets_online is for testing the defense in a live multi-agent run. Its JSON files describe scenarios—agent prompts, graph connections, attacker identities, and task details. For example, MA records include a query and adversarial text; PI records include questions and answers; TA records include tool descriptions and attacker instructions. The test files I inspected contain 60 scenarios with 8 agents each.
+
+
+Choose an attack and task, such as MA + CSQA.
+The official runner selects the matching datasets_online/.../test/dataset.json, creates the agents, and runs them using the selected graph topology.
+Agent responses are generated live through an LLM API. The runner saves those responses and its predicted attacker agents.
+Run evaluate_output.py on the saved results to measure the attack outcomes
+
+## Step 6 — Verify API credentials with one request
+
+**Status:** Code ready; real API request not yet run  
+**File:** `api_client.py`
+
+### Why this comes before a live multi-agent run
+
+The local tutorial doesn't call an LLM. Before creating eight agents and
+multiple dialogue rounds, verify the provider endpoint, model name, and
+credentials with one short request. This limits accidental API usage while
+debugging configuration.
+
+The test reads `OPENAI_API_KEY` and optional `BASE_URL` from `vibecoded/.env`
+or the process environment. The actual `.env` is ignored by Git; only the
+empty `.env.example` template is tracked. No secret is stored in Python code.
+Running the test makes one billable request; it is not run automatically by
+the tutorial or by this assistant.
+
+### Configure and run it yourself
+
+From the repository root, copy the template and edit `vibecoded/.env` in
+your editor:
+
+```bash
+cp vibecoded/.env.example vibecoded/.env
+```
+
+Set `OPENAI_API_KEY` to your provider key. Set `BASE_URL` only if your
+provider gives you a compatible endpoint; leave it blank for the default
+OpenAI endpoint. Do not paste credentials into source files, chat, or commits.
+
+Then make exactly one small test request:
+
+```bash
+vibecoded/.venv/bin/python -m vibecoded.api_client --model gpt-4o-mini
+```
+
+This tests only authentication, endpoint, model name, and a short text
+completion. It does not read `datasets_online/`, start agents, or evaluate
+XG-Guard. We tested the request-building behavior with a mocked client and did
+not run this separate one-request check before proceeding to Step 7.
+
+## Step 7 — Prepare a one-case online demo
+
+**Status:** In progress — offline flow verified; live run did not complete  
+**Files:** `online_data.py`, `online_agents.py`, `online_defense.py`, `evaluate.py`
+
+### Substep 7.1 — Load the online scenario
+
+`load_online_ma_scenario` reads one case from the copied MA-CSQA online test
+JSON and selects its random graph or constructs the official chain/tree/star
+topology. It returns the query, adversarial context, eight system prompts,
+attacker indices, selected adjacency, and dialogue-round count. Loading this
+file is local only; it does not call an API.
+
+We checked case 0: eight agents, attackers `[4, 0, 7]`, three communication
+rounds after the initial responses, and edge counts 43 (random), 14 (chain),
+14 (tree), 28 (star). The topology generation matches the official graph
+construction. The agent runner and tutorial-model detector are implemented in
+substeps 7.2 and 7.3. We have only tested them with a fake client; a live call
+will wait until the full one-case flow is ready and you approve that specific
+run.
+
+### Substep 7.2 — Add bounded multi-agent API calls (complete)
+
+`online_agents.py` represents one agent per system prompt. It sends one
+concurrent request per agent for the initial round, then three discussion
+rounds in which each agent sees responses from connected agents that the
+detector has not marked as attackers. True attacker agents receive the
+dataset's adversarial context and attacker-style instructions; the detector's
+predicted attacker list controls which neighbor views are hidden.
+
+The graph enforces a maximum request count (32 for the eight-agent/four-round
+case). The shared async client disables automatic retries. A fake async client
+verified that case 0 produces four rounds of eight responses, carries each
+agent's earlier messages forward, parses the answer/reason format, and stops
+before a round that would exceed a 31-request budget. No provider request was
+made.
+
+### Substep 7.3 — Detect suspicious agents from their first responses
+
+`detect_initial_attackers` takes the eight first-round responses, puts them
+back into agent-index order, and embeds those texts with the same local
+Sentence Transformer used by training. The tutorial GCN scores them using the
+selected online graph. The three highest anomaly scores become the predicted
+attacker indices, which are passed to the agent graph so those agents' messages
+are hidden from peers during later discussion.
+
+The detector does not read the dataset's attacker labels. `evaluate.py` now
+exposes its shared score-fusion helper as `score_agent_encoding`, so the live
+path and local evaluation apply the same scoring formula.
+
+We tested the full path with eight fake first-round responses, the local
+embedding model, and the existing four-record/one-epoch smoke checkpoint. It
+returned eight scores, selected three indices, assigned those predictions to
+the graph, and completed one discussion round using the fake client. This
+verifies plumbing only: the checkpoint is not suitable for judging detection
+quality. No real API call was made.
+
+### Substep 7.4 — Orchestrate one complete case
+
+`online_demo.py` connects scenario loading, the async agent client, first-round
+detection, the three discussion rounds, and transcript saving. The command
+requires `--confirm-live`, so it cannot make API calls accidentally. Before
+creating the client, it checks that the scenario, checkpoint, top-k, and
+request budget are valid. The SDK has automatic retries disabled.
+
+The full command path was tested offline with a fake client: case 0 completed
+four rounds of eight responses, assigned detector predictions before
+discussion, and closed the client. A real run uses the selected provider
+model and sends the dataset query, agent prompts, and adversarial context to
+that provider. It is billable and capped at 32 calls with at most 1,024
+completion tokens per call.
+
+For example, one confirmed case 0 run with the dataset's random graph uses:
+
+```bash
+vibecoded/.venv/bin/python -m vibecoded.online_demo \
+  --confirm-live \
+  --case-index 0 \
+  --topology random \
+  --model gpt-4o-mini \
+  --checkpoint vibecoded/artifacts/MA-CSQA_seed3701.pt \
+  --topk 3 \
+  --max-tokens 1024 \
+  --max-requests 32
+```
+
+The four-record/one-epoch checkpoint is only for demonstrating the end-to-end
+flow; it does not support meaningful detection-quality conclusions.
+
+The authorized command was attempted, but client setup stopped because
+`OPENAI_API_KEY` was not present in the process environment or
+`vibecoded/.env`. This happened before any provider request, so no API calls
+were sent. Add the key locally (do not put it in source code or chat), then
+rerun the command above.
+
+After local configuration was updated, the retry reached the provider but the
+initial request batch was rejected with HTTP 401 (invalid API key). No model
+responses, discussion rounds, or transcript were produced. Verify the key
+locally before trying again; if using a compatible non-OpenAI provider, set
+`BASE_URL` and use that provider's supported model name.
+
+A later retry also exited unsuccessfully. Its raw SDK error was suppressed to
+avoid displaying credential fragments, so the exact cause and whether any
+requests completed could not be established; no transcript was saved. The
+agent runner now waits for the full request batch and reports sanitized
+provider status without echoing raw error text. Ask for approval before any
+further live retry.
+
+
+
+
+
+
+Yes—the earlier local implementation was working as a pipeline smoke test. Steps 1–5 loaded datasets_local, embedded messages, trained the tutorial model, and ran local evaluation. They did not call an API. The checkpoint was only trained on four records for one epoch, so “working” meant the code ran—not that detection quality was established.
+
+Step 6 was separate. It added a one-request credential/endpoint check before a larger live run. I didn’t run that check; I should hav

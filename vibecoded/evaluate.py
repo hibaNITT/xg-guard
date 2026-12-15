@@ -139,7 +139,7 @@ def _model_from_checkpoint(
     return model
 
 
-def _scores_from_encoding(encoding: GraphEncoding) -> torch.Tensor:
+def score_agent_encoding(encoding: GraphEncoding) -> torch.Tensor:
     """Fuse sentence and token anomaly scores, higher meaning less typical."""
     sentence_scores = -(encoding.sentence_nodes @ encoding.sentence_context)
     token_scores = torch.stack(
@@ -192,7 +192,7 @@ def score_test_graphs(
                 predictions[topology].append(
                     TopologyPrediction(
                         labels=labels,
-                        scores=_scores_from_encoding(encoding).cpu(),
+                        scores=score_agent_encoding(encoding).cpu(),
                     )
                 )
     return predictions
